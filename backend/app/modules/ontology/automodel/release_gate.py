@@ -72,8 +72,8 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         add("DANGLING_REFERENCES", "预览数据存在悬空关系引用", count=dangling_count)
 
     job_status = job.get("status")
-    if job_status and job_status not in {"ready_to_publish", "publish_partial_failure"}:
-        add("JOB_STATE_NOT_PUBLISHABLE", "任务尚未完成审核或仍处于不可发布状态")
+    if job_status and job_status not in {"ready_to_publish", "needs_review", "publish_partial_failure"}:
+        add("JOB_STATE_NOT_PUBLISHABLE", "当前任务状态不允许发布本体")
 
     cq = job.get("cq_results")
     if require_cq and cq is None:
@@ -124,8 +124,17 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
     standards_findings = standards.get("findings") or []
     standards_warnings = [x for x in standards_findings if x.get("severity") == "warning"]
     standards_errors = [x for x in standards_findings if x.get("severity") == "error"]
+    standards_policy = standards.get("policy") or {}
+    standards_review_pending = (
+        bool(standards_warnings)
+        and standards_policy.get("warnings_require_review") is True
+        and not job.get("standards_review_acknowledged", False)
+    )
     if standards_errors and not errors:
         add("MODELING_STANDARDS_ERRORS", "本体建模规范存在阻断错误", count=len(standards_errors))
+    if standards_review_pending:
+        add("MODELING_STANDARDS_REVIEW_PENDING", "本体建模规范警告尚未完成人工确认",
+            count=len(standards_warnings))
     for item in standards_warnings:
         add(item.get("code", "MODELING_STANDARD_WARNING"),
             item.get("message", "存在非阻断本体规范提示"), severity="warning")
@@ -141,7 +150,7 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         "checks": {
             "ontology_schema": bool(types),
             "mapping_contract": isinstance(mappings, list) and bool(mappings) and not errors,
-            "human_review": isinstance(pending, list) and not pending,
+            "human_review": isinstance(pending, list) and not pending and not standards_review_pending,
             "preview_integrity": preview_scope_ok and preview_stats_ok and not mat_errors and not dangling_count,
             "cq": cq is not None,
         },
