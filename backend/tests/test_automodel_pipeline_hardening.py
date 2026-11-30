@@ -253,6 +253,23 @@ def test_manual_technical_name_override_is_audited():
 
 
 
+def test_release_gate_requires_acknowledgement_when_policy_demands_review():
+    job = _valid_job()
+    job["status"] = "needs_review"
+    job["standards_report"] = {
+        "policy": {"warnings_require_review": True},
+        "findings": [{"code": "BUSINESS_RULE_WARNING", "severity": "warning",
+                      "message": "业务规则需要确认"}],
+    }
+
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "MODELING_STANDARDS_REVIEW_PENDING" in {x["code"] for x in report["blockers"]}
+
+    job["standards_review_acknowledged"] = True
+    assert release_gate.evaluate(job)["ready"] is True
+
+
 def test_release_gate_rejects_empty_or_malformed_cq_result():
     job = _valid_job()
     job["cq_results"] = {}
