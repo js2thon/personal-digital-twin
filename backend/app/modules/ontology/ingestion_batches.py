@@ -172,7 +172,7 @@ def execute_approved_dataset_stream(*, tenant_id: str, mapping_set_id: str,
 
     row_iterator = iter(rows)
     try:
-        for batch_index, batch in _chunks(rows, size):
+        for batch_index, batch in _chunks(row_iterator, size):
             if expected_batch_count is not None and batch_index >= expected_batch_count:
                 raise ValueError("同一 snapshot_id 的批次数量发生变化；请使用新的 snapshot_id")
             batch_sha = _digest({"base": base_sha, "index": batch_index, "rows": batch})
