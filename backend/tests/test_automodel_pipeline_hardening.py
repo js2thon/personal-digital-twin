@@ -58,9 +58,10 @@ def test_release_gate_blocks_contract_review_and_data_integrity():
 def test_release_gate_blocks_unresolved_task_review_state():
     job = _valid_job()
     job["status"] = "needs_review"
+    job["draft"]["review"] = [{"kind": "attribute", "ref": "email"}]
     report = release_gate.evaluate(job)
     assert report["ready"] is False
-    assert "JOB_STATE_NOT_PUBLISHABLE" in {x["code"] for x in report["blockers"]}
+    assert "HUMAN_REVIEW_PENDING" in {x["code"] for x in report["blockers"]}
 
 
 def test_release_gate_rejects_non_discovery_preview_and_incomplete_stats():
