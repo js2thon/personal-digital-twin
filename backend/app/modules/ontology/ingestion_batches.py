@@ -170,72 +170,78 @@ def execute_approved_dataset_stream(*, tenant_id: str, mapping_set_id: str,
             {"t": tenant_id, "m": mapping_set_id, "ns": namespace, "s": snapshot_key, "h": base_sha})
     summaries, offset, total_rows = [], 0, 0
 
-    for batch_index, batch in _chunks(rows, size):
-        if expected_batch_count is not None and batch_index >= expected_batch_count:
-            raise ValueError("同一 snapshot_id 的批次数量发生变化；请使用新的 snapshot_id")
-        batch_sha = _digest({"base": base_sha, "index": batch_index, "rows": batch})
-        checkpoint = db.fetch_one(
-            "SELECT batch_sha256, status, run_id::text AS run_id FROM ontology.dataset_ingestion_checkpoints "
-            "WHERE tenant_id=:t AND mapping_set_id=CAST(:m AS uuid) "
-            "AND source_namespace=:ns AND snapshot_id=:s AND batch_index=:i",
-            {"t": tenant_id, "m": mapping_set_id, "ns": namespace,
-             "s": snapshot_key, "i": batch_index})
-        if checkpoint and checkpoint["batch_sha256"] != batch_sha:
-            raise ValueError("同一 snapshot_id 的批次内容发生变化；请使用新的 snapshot_id")
-        if checkpoint and checkpoint["status"] == "succeeded":
-            result = {"run_id": checkpoint.get("run_id"), "status": "succeeded",
-                      "rows_received": len(batch), "records_inserted": 0,
-                      "records_skipped_idempotent": len(batch), "resumed": True}
-        else:
-            db.execute(
-                "INSERT INTO ontology.dataset_ingestion_checkpoints "
-                "(tenant_id, mapping_set_id, source_namespace, snapshot_id, batch_index, batch_sha256, "
-                " row_offset, row_count, status) "
-                "VALUES (:t, CAST(:m AS uuid), :ns, :s, :i, :h, :o, :n, 'running') "
-                "ON CONFLICT (tenant_id, mapping_set_id, source_namespace, snapshot_id, batch_index) "
-                "DO UPDATE SET status='running', error='{}'::jsonb, updated_at=now()",
+    row_iterator = iter(rows)
+    try:
+        for batch_index, batch in _chunks(rows, size):
+            if expected_batch_count is not None and batch_index >= expected_batch_count:
+                raise ValueError("同一 snapshot_id 的批次数量发生变化；请使用新的 snapshot_id")
+            batch_sha = _digest({"base": base_sha, "index": batch_index, "rows": batch})
+            checkpoint = db.fetch_one(
+                "SELECT batch_sha256, status, run_id::text AS run_id FROM ontology.dataset_ingestion_checkpoints "
+                "WHERE tenant_id=:t AND mapping_set_id=CAST(:m AS uuid) "
+                "AND source_namespace=:ns AND snapshot_id=:s AND batch_index=:i",
                 {"t": tenant_id, "m": mapping_set_id, "ns": namespace,
-                 "s": snapshot_key, "i": batch_index, "h": batch_sha,
-                 "o": offset, "n": len(batch)})
-            try:
-                result = execute_approved_dataset(
-                    tenant_id=tenant_id, mapping_set_id=mapping_set_id, rows=batch,
-                    source_name=f"{source_name}#snapshot:{snapshot_id}#batch:{batch_index}",
-                    source_sha256=batch_sha, actor=actor, max_rows=size,
-                    sync_mode=sync_mode, source_id_column=source_id_column,
-                    source_namespace=namespace, source_table=source_table)
+                 "s": snapshot_key, "i": batch_index})
+            if checkpoint and checkpoint["batch_sha256"] != batch_sha:
+                raise ValueError("同一 snapshot_id 的批次内容发生变化；请使用新的 snapshot_id")
+            if checkpoint and checkpoint["status"] == "succeeded":
+                result = {"run_id": checkpoint.get("run_id"), "status": "succeeded",
+                          "rows_received": len(batch), "records_inserted": 0,
+                          "records_skipped_idempotent": len(batch), "resumed": True}
+            else:
                 db.execute(
-                    "UPDATE ontology.dataset_ingestion_checkpoints SET status='succeeded', "
-                    "run_id=CAST(:r AS uuid), updated_at=now() WHERE tenant_id=:t "
-                    "AND mapping_set_id=CAST(:m AS uuid) AND source_namespace=:ns "
-                    "AND snapshot_id=:s AND batch_index=:i",
-                    {"r": result["run_id"], "t": tenant_id, "m": mapping_set_id,
-                     "ns": namespace, "s": snapshot_key, "i": batch_index})
-            except Exception as exc:
-                db.execute(
-                    "UPDATE ontology.dataset_ingestion_checkpoints SET status='failed', "
-                    "error=CAST(:e AS jsonb), updated_at=now() WHERE tenant_id=:t "
-                    "AND mapping_set_id=CAST(:m AS uuid) AND source_namespace=:ns "
-                    "AND snapshot_id=:s AND batch_index=:i",
-                    {"e": json.dumps({"type": type(exc).__name__, "message": str(exc)[:1000]}),
-                     "t": tenant_id, "m": mapping_set_id, "ns": namespace,
-                     "s": snapshot_key, "i": batch_index})
-                raise
-
-        if sync_mode == "upsert":
-            for row in batch:
-                source_id = row.get(source_id_column) if source_id_column else None
-                if source_id is not None:
+                    "INSERT INTO ontology.dataset_ingestion_checkpoints "
+                    "(tenant_id, mapping_set_id, source_namespace, snapshot_id, batch_index, batch_sha256, "
+                    " row_offset, row_count, status) "
+                    "VALUES (:t, CAST(:m AS uuid), :ns, :s, :i, :h, :o, :n, 'running') "
+                    "ON CONFLICT (tenant_id, mapping_set_id, source_namespace, snapshot_id, batch_index) "
+                    "DO UPDATE SET status='running', error='{}'::jsonb, updated_at=now()",
+                    {"t": tenant_id, "m": mapping_set_id, "ns": namespace,
+                     "s": snapshot_key, "i": batch_index, "h": batch_sha,
+                     "o": offset, "n": len(batch)})
+                try:
+                    result = execute_approved_dataset(
+                        tenant_id=tenant_id, mapping_set_id=mapping_set_id, rows=batch,
+                        source_name=f"{source_name}#snapshot:{snapshot_id}#batch:{batch_index}",
+                        source_sha256=batch_sha, actor=actor, max_rows=size,
+                        sync_mode=sync_mode, source_id_column=source_id_column,
+                        source_namespace=namespace, source_table=source_table)
                     db.execute(
-                        "UPDATE ontology.dataset_source_records SET last_seen_at=now(), source_active=TRUE "
-                        "WHERE tenant_id=:t AND mapping_name=:mn AND source_namespace=:ns "
-                        "AND source_record_id=:sid",
-                        {"t": tenant_id, "mn": mapping_name, "ns": record_namespace,
-                         "sid": str(source_id).strip()})
-        summaries.append(result)
-        offset += len(batch)
-        total_rows += len(batch)
-
+                        "UPDATE ontology.dataset_ingestion_checkpoints SET status='succeeded', "
+                        "run_id=CAST(:r AS uuid), updated_at=now() WHERE tenant_id=:t "
+                        "AND mapping_set_id=CAST(:m AS uuid) AND source_namespace=:ns "
+                        "AND snapshot_id=:s AND batch_index=:i",
+                        {"r": result["run_id"], "t": tenant_id, "m": mapping_set_id,
+                         "ns": namespace, "s": snapshot_key, "i": batch_index})
+                except Exception as exc:
+                    db.execute(
+                        "UPDATE ontology.dataset_ingestion_checkpoints SET status='failed', "
+                        "error=CAST(:e AS jsonb), updated_at=now() WHERE tenant_id=:t "
+                        "AND mapping_set_id=CAST(:m AS uuid) AND source_namespace=:ns "
+                        "AND snapshot_id=:s AND batch_index=:i",
+                        {"e": json.dumps({"type": type(exc).__name__, "message": str(exc)[:1000]}),
+                         "t": tenant_id, "m": mapping_set_id, "ns": namespace,
+                         "s": snapshot_key, "i": batch_index})
+                    raise
+    
+            if sync_mode == "upsert":
+                for row in batch:
+                    source_id = row.get(source_id_column) if source_id_column else None
+                    if source_id is not None:
+                        db.execute(
+                            "UPDATE ontology.dataset_source_records SET last_seen_at=now(), source_active=TRUE "
+                            "WHERE tenant_id=:t AND mapping_name=:mn AND source_namespace=:ns "
+                            "AND source_record_id=:sid",
+                            {"t": tenant_id, "mn": mapping_name, "ns": record_namespace,
+                             "sid": str(source_id).strip()})
+            summaries.append(result)
+            offset += len(batch)
+            total_rows += len(batch)
+    
+    finally:
+        close = getattr(row_iterator, "close", None)
+        if callable(close):
+            close()
     if expected_batch_count is not None and len(summaries) != expected_batch_count:
         raise ValueError("同一 snapshot_id 的批次数量发生变化；请使用新的 snapshot_id")
 
