@@ -55,6 +55,14 @@ def test_release_gate_blocks_contract_review_and_data_integrity():
         release_gate.assert_publishable(job)
 
 
+def test_release_gate_blocks_unresolved_task_review_state():
+    job = _valid_job()
+    job["status"] = "needs_review"
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "JOB_STATE_NOT_PUBLISHABLE" in {x["code"] for x in report["blockers"]}
+
+
 def test_release_gate_rejects_non_discovery_preview_and_incomplete_stats():
     job = _valid_job()
     job["materialized"]["data_scope"] = "production"
