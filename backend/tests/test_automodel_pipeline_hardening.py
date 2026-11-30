@@ -115,6 +115,7 @@ def test_release_gate_treats_modeling_warnings_as_advisory():
     job = _valid_job()
     job["standards_report"] = {
         "status": "warning",
+        "policy": {"warnings_require_review": False},
         "findings": [{"code": "MISSING_DESCRIPTION", "severity": "warning",
                       "message": "对象缺少业务描述"}],
     }
