@@ -1,7 +1,7 @@
 """Approved mapping execution with idempotency, atomic writes and durable lineage.
 
-Only uploaded tabular datasets are executed in this increment. External SQL
-connectors are intentionally not opened from user-supplied connection strings.
+Uploaded datasets and server-side allowlisted read-only database streams share the
+same approved-mapping execution path. Callers never supply database URLs or SQL.
 """
 from __future__ import annotations
 

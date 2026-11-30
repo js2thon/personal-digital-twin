@@ -30,8 +30,12 @@ CREATE TABLE IF NOT EXISTS ontology.entity_instances (
     valid_to          timestamptz,
     status            text NOT NULL DEFAULT 'active',
     created_by        text NOT NULL DEFAULT 'system',
-    created_at        timestamptz NOT NULL DEFAULT now()
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    updated_at        timestamptz NOT NULL DEFAULT now()
 );
+-- Upgrade existing installations created before instance update timestamps were tracked.
+ALTER TABLE ontology.entity_instances
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS ix_entity_instances_tenant_type
     ON ontology.entity_instances (tenant_id, type_name);
 
