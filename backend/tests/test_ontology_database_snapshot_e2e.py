@@ -42,6 +42,24 @@ def snapshot_runtime(monkeypatch):
         with engine.begin() as conn:
             conn.exec_driver_sql("DROP SCHEMA IF EXISTS ontology CASCADE")
             conn.exec_driver_sql("CREATE SCHEMA ontology")
+            # The published ontology registry is part of db/init/02_knowledge_ontology.sql,
+            # not semantic/schema.sql. This fixture initializes only the ontology slice,
+            # so reproduce the base registry contract used by OntologyService.
+            conn.exec_driver_sql("""
+                CREATE TABLE ontology.ontology_versions (
+                    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                    version varchar(50) NOT NULL UNIQUE,
+                    schema_uri text,
+                    schema_content jsonb NOT NULL,
+                    status varchar(30) DEFAULT 'draft',
+                    created_at timestamptz DEFAULT now()
+                )
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO ontology.ontology_versions (version, schema_content, status)
+                VALUES ('v1.0.0', '{}'::jsonb, 'published')
+                ON CONFLICT (version) DO NOTHING
+            """)
             # Simulate the pre-migration table shape used by existing installations.
             conn.exec_driver_sql("""
                 CREATE TABLE ontology.entity_instances (
