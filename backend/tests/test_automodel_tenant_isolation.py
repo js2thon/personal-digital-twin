@@ -100,3 +100,86 @@ def test_persistent_upsert_rejects_unexpected_tenant_in_returning_row(monkeypatc
         jobs.save(_job("shared-id", "attacker-source"), tenant="tenant-b")
 
     assert ("tenant-b", "shared-id") not in jobs._MEM
+
+
+def test_get_fresh_bypasses_cache_and_refreshes_authoritative_tenant_job(monkeypatch):
+    stale = _job("fresh-id", "stale-source", status="ready_to_publish")
+    jobs._MEM.clear()
+    jobs._MEM[("tenant-a", "fresh-id")] = stale
+
+    persisted = {
+        "id": "fresh-id",
+        "source_id": "database-source",
+        "source_kind": "database",
+        "source_ref": {},
+        "status": "needs_review",
+        "schema_version": "v2",
+        "published_by": None,
+        "error": None,
+        "artifact": {
+            "issues": [{"level": "error", "code": "LATEST_MAPPING_ERROR"}],
+            "draft": {"review": [{"kind": "attribute", "ref": "email"}]},
+            "materialized": {"data_scope": "discovery_sample",
+                             "stats": {"entities": 1, "facts": 1, "dangling": 0},
+                             "errors": [], "dangling": []},
+        },
+    }
+
+    class FakeDB:
+        def __init__(self):
+            self.sql = ""
+            self.params = None
+
+        def fetch_one(self, sql, params=None):
+            self.sql = sql
+            self.params = params
+            return persisted
+
+    db = FakeDB()
+    monkeypatch.setattr(jobs, "_db", lambda: db)
+    monkeypatch.setattr(jobs, "ensure_schema", lambda: True)
+
+    fresh = jobs.get_fresh("fresh-id", tenant="tenant-a")
+
+    assert fresh is not stale
+    assert fresh["source"] == "database-source"
+    assert fresh["issues"][0]["code"] == "LATEST_MAPPING_ERROR"
+    assert fresh["materialized"]["data_scope"] == "discovery_sample"
+    assert "id=:i AND tenant_id=:t" in db.sql
+    assert db.params == {"i": "fresh-id", "t": "tenant-a"}
+    assert jobs._MEM[("tenant-a", "fresh-id")] is fresh
+    assert jobs.get("fresh-id", tenant="tenant-a") is fresh
+
+
+def test_get_fresh_evicts_stale_cache_when_tenant_scoped_database_lookup_misses(monkeypatch):
+    stale = _job("missing-id", "stale-source")
+    jobs._MEM.clear()
+    jobs._MEM[("tenant-a", "missing-id")] = stale
+
+    class FakeDB:
+        def fetch_one(self, sql, params=None):
+            assert "id=:i AND tenant_id=:t" in sql
+            assert params == {"i": "missing-id", "t": "tenant-a"}
+            return None
+
+    monkeypatch.setattr(jobs, "_db", lambda: FakeDB())
+    monkeypatch.setattr(jobs, "ensure_schema", lambda: True)
+
+    assert jobs.get_fresh("missing-id", tenant="tenant-a") is None
+    assert ("tenant-a", "missing-id") not in jobs._MEM
+
+
+def test_slim_job_persists_release_gate_preview_scope():
+    job = {
+        "materialized": {
+            "data_scope": "discovery_sample",
+            "stats": {"entities": 2, "facts": 3, "dangling": 0},
+            "errors": [],
+            "dangling": [],
+        }
+    }
+
+    stored = jobs._slim(job)
+
+    assert stored["materialized"]["data_scope"] == "discovery_sample"
+    assert stored["materialized"]["stats"]["entities"] == 2
