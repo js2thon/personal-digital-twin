@@ -6,7 +6,9 @@ def _publishable_job():
         "draft": {"schema": {"entity_types": {"Employee": {}},
                              "relation_types": {}}, "review": []},
         "contract": {"mappings": [{"source": "employees", "target": "Employee"}]},
-        "materialized": {"data_scope": {"rows": 2}, "errors": [], "dangling": []},
+        "materialized": {"data_scope": "discovery_sample",
+                         "stats": {"entities": 2, "facts": 1, "dangling": 0},
+                         "errors": [], "dangling": []},
     }
 
 
@@ -15,6 +17,7 @@ def test_advisory_standards_warnings_do_not_block_publish():
     job["issues"] = [{"level": "warning", "code": "OBJECT_DESCRIPTION_MISSING",
                       "msg": "对象缺少描述"}]
     job["standards_report"] = {
+        "policy": {"warnings_require_review": False},
         "findings": [{"severity": "warning", "code": "OBJECT_DESCRIPTION_MISSING",
                       "message": "对象缺少描述"}]
     }

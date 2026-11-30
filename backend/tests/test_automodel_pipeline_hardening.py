@@ -7,6 +7,7 @@ from app.modules.ontology.automodel import jobs, pipeline, release_gate
 def _valid_job():
     return {
         "id": "job-1",
+        "status": "ready_to_publish",
         "draft": {
             "schema_version": "v1",
             "schema": {
@@ -21,6 +22,7 @@ def _valid_job():
         "contract": {"mappings": [{"table": "people", "class": "Person", "id": "people:{id}"}]},
         "issues": [],
         "materialized": {"data_scope": "discovery_sample", "entities": [], "facts": [],
+                         "stats": {"entities": 1, "facts": 0, "dangling": 0},
                          "errors": [], "dangling": []},
         "metrics": {"metrics": {}},
     }
@@ -53,6 +55,38 @@ def test_release_gate_blocks_contract_review_and_data_integrity():
         release_gate.assert_publishable(job)
 
 
+def test_release_gate_blocks_unresolved_task_review_state():
+    job = _valid_job()
+    job["status"] = "needs_review"
+    job["draft"]["review"] = [{"kind": "attribute", "ref": "email"}]
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "HUMAN_REVIEW_PENDING" in {x["code"] for x in report["blockers"]}
+
+
+def test_release_gate_rejects_non_discovery_preview_and_incomplete_stats():
+    job = _valid_job()
+    job["materialized"]["data_scope"] = "production"
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "PREVIEW_SCOPE_INVALID" in {x["code"] for x in report["blockers"]}
+
+    job = _valid_job()
+    job["materialized"].pop("stats")
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "PREVIEW_INCOMPLETE" in {x["code"] for x in report["blockers"]}
+
+
+def test_release_gate_uses_persisted_dangling_count_even_without_detail_rows():
+    job = _valid_job()
+    job["materialized"]["stats"]["dangling"] = 3
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    finding = next(x for x in report["blockers"] if x["code"] == "DANGLING_REFERENCES")
+    assert finding["count"] == 3
+
+
 def test_release_gate_can_require_cq_acceptance():
     job = _valid_job()
     assert release_gate.evaluate(job)["ready"]
@@ -81,6 +115,7 @@ def test_release_gate_treats_modeling_warnings_as_advisory():
     job = _valid_job()
     job["standards_report"] = {
         "status": "warning",
+        "policy": {"warnings_require_review": False},
         "findings": [{"code": "MISSING_DESCRIPTION", "severity": "warning",
                       "message": "对象缺少业务描述"}],
     }
@@ -91,12 +126,37 @@ def test_release_gate_treats_modeling_warnings_as_advisory():
     assert "MISSING_DESCRIPTION" in {x["code"] for x in report["warnings"]}
 
 
+def test_publish_reloads_persisted_job_before_release_gate(monkeypatch):
+    from app.modules.ontology.automodel import publish
+
+    cached = _valid_job()
+    persisted = _valid_job()
+    persisted["issues"] = [{"level": "error", "code": "STALE_MAPPING_ERROR"}]
+    monkeypatch.setattr(jobs, "get_fresh", lambda job_id, tenant: persisted)
+    monkeypatch.setattr(
+        publish, "publish_schema",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("blocked job must not publish")),
+    )
+
+    with pytest.raises(ValueError, match="发布门禁未通过"):
+        pipeline.approve_and_publish(cached, "owner", tenant="tenant-a")
+
+    assert cached["issues"] == persisted["issues"]
+
+
+def test_publish_fails_closed_when_authoritative_tenant_job_is_missing(monkeypatch):
+    monkeypatch.setattr(jobs, "get_fresh", lambda job_id, tenant: None)
+    with pytest.raises(ValueError, match="任务不存在或不属于当前租户"):
+        pipeline.approve_and_publish(_valid_job(), "owner", tenant="tenant-a")
+
+
 def test_partial_publish_retry_recovers_existing_version_without_republishing(monkeypatch):
     from app.modules.ontology.automodel import publish
 
     job = _valid_job()
     job["status"] = "publish_partial_failure"
     job["schema_version"] = "v2.0.1+hr.123456"
+    monkeypatch.setattr(jobs, "get_fresh", lambda job_id, tenant: job)
     monkeypatch.setattr(release_gate, "assert_publishable", lambda *a, **k: {"ready": True})
     monkeypatch.setattr(publish, "recover_partial_publish", lambda *a, **k: {
         "published": True, "schema_version": "v2.0.1+hr.123456", "recovered": True,
@@ -193,6 +253,23 @@ def test_manual_technical_name_override_is_audited():
     assert job["draft"]["schema"]["entity_types"]["Person"]["technical_name"] == "EmployeePerson"
     assert job["change_set"][-1]["actor"] == "reviewer-1"
 
+
+
+def test_release_gate_requires_acknowledgement_when_policy_demands_review():
+    job = _valid_job()
+    job["status"] = "needs_review"
+    job["standards_report"] = {
+        "policy": {"warnings_require_review": True},
+        "findings": [{"code": "BUSINESS_RULE_WARNING", "severity": "warning",
+                      "message": "业务规则需要确认"}],
+    }
+
+    report = release_gate.evaluate(job)
+    assert report["ready"] is False
+    assert "MODELING_STANDARDS_REVIEW_PENDING" in {x["code"] for x in report["blockers"]}
+
+    job["standards_review_acknowledged"] = True
+    assert release_gate.evaluate(job)["ready"] is True
 
 
 def test_release_gate_rejects_empty_or_malformed_cq_result():
