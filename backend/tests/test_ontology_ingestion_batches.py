@@ -229,3 +229,52 @@ def test_completed_snapshot_replay_rejects_changed_source_fingerprint(monkeypatc
             actor="tester", sync_mode="upsert", source_id_column="id",
             source_namespace="db:crm:public.customers",
         )
+
+
+
+def test_stream_closes_source_iterator_when_completed_snapshot_rejects_changed_batch(monkeypatch):
+    from app.modules.ontology import ingestion_batches as IB
+
+    class ClosableRows:
+        def __init__(self):
+            self.closed = False
+            self.emitted = False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self.emitted:
+                raise StopIteration
+            self.emitted = True
+            return {"id": "C-1"}
+
+        def close(self):
+            self.closed = True
+
+    rows = ClosableRows()
+    source_sha = "source-sha"
+    monkeypatch.setattr(IB, "ensure_schema", lambda: None)
+    monkeypatch.setattr(IB.mapping_registry, "get", lambda *a, **k: {
+        "status": "approved", "name": "customer-map", "checksum": "sum-1"
+    })
+
+    def fetch_one(sql, params=None):
+        if "FROM ontology.dataset_ingestion_snapshots" in sql:
+            return {"source_sha256": source_sha, "batch_count": 1, "status": "succeeded"}
+        if "SELECT batch_sha256" in sql:
+            return {"batch_sha256": "old-batch-sha", "status": "succeeded", "run_id": "run-1"}
+        raise AssertionError(f"unexpected query: {sql}")
+
+    monkeypatch.setattr(IB.db, "fetch_one", fetch_one)
+
+    with pytest.raises(ValueError, match="批次内容发生变化"):
+        IB.execute_approved_dataset_stream(
+            tenant_id="tenant-a", mapping_set_id="mapping-1", rows=rows,
+            source_name="crm customers", snapshot_id="snapshot-1",
+            source_sha256=source_sha, actor="tester",
+            sync_mode="upsert", source_id_column="id", batch_size=1,
+            source_namespace="db:crm:public.customers",
+        )
+
+    assert rows.closed is True
