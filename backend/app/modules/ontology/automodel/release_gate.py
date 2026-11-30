@@ -33,21 +33,47 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
     for issue in warnings:
         add("PIPELINE_WARNING", str(issue.get("msg") or issue.get("message") or "存在非阻断警告"),
             severity="warning")
-    if not contract.get("mappings"):
+    mappings = contract.get("mappings")
+    if not isinstance(mappings, list) or not mappings:
         add("MAPPING_NOT_DEFINED", "尚未生成可执行映射契约")
+
+    # Schema publication is based on a completed Discovery preview, never on a
+    # caller-labelled production payload. The preview scope and quality summary
+    # are persisted separately from the potentially large entity/fact sample.
+    preview_scope_ok = materialized.get("data_scope") == "discovery_sample"
     if not materialized or not materialized.get("data_scope"):
         add("PREVIEW_NOT_GENERATED", "尚未生成带数据范围标记的映射预览")
+    elif not preview_scope_ok:
+        add("PREVIEW_SCOPE_INVALID", "发布校验只接受 Discovery 样本预览，不能使用其他数据范围")
 
-    pending = list(draft.get("review") or [])
-    if pending:
+    stats = materialized.get("stats")
+    preview_stats_ok = isinstance(stats, dict) and all(
+        isinstance(stats.get(key), int) and not isinstance(stats.get(key), bool)
+        and stats.get(key) >= 0
+        for key in ("entities", "facts", "dangling")
+    )
+    if not preview_stats_ok:
+        add("PREVIEW_INCOMPLETE", "预览缺少完整的实体、事实或悬空引用统计")
+
+    pending = draft.get("review") or []
+    if not isinstance(pending, list):
+        add("HUMAN_REVIEW_STATE_INVALID", "人工审核状态格式无效")
+    elif pending:
         add("HUMAN_REVIEW_PENDING", "仍有待人工审核的本体候选", count=len(pending))
 
     mat_errors = list(materialized.get("errors") or [])
     if mat_errors:
         add("MATERIALIZATION_ERRORS", "预览物化发现数据错误", count=len(mat_errors))
     dangling = list(materialized.get("dangling") or [])
-    if dangling:
-        add("DANGLING_REFERENCES", "预览数据存在悬空关系引用", count=len(dangling))
+    dangling_count = len(dangling)
+    if preview_stats_ok:
+        dangling_count = max(dangling_count, stats["dangling"])
+    if dangling_count:
+        add("DANGLING_REFERENCES", "预览数据存在悬空关系引用", count=dangling_count)
+
+    job_status = job.get("status")
+    if job_status and job_status not in {"ready_to_publish", "needs_review", "publish_partial_failure"}:
+        add("JOB_STATE_NOT_PUBLISHABLE", "当前任务状态不允许发布本体")
 
     cq = job.get("cq_results")
     if require_cq and cq is None:
@@ -114,9 +140,9 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         "warnings": warnings_out,
         "checks": {
             "ontology_schema": bool(types),
-            "mapping_contract": bool(contract.get("mappings")) and not errors,
-            "human_review": not pending,
-            "preview_integrity": not mat_errors and not dangling,
+            "mapping_contract": isinstance(mappings, list) and bool(mappings) and not errors,
+            "human_review": isinstance(pending, list) and not pending,
+            "preview_integrity": preview_scope_ok and preview_stats_ok and not mat_errors and not dangling_count,
             "cq": cq is not None,
         },
         "policy": {"require_cq": require_cq, "cq_min_accuracy": 0.95},
