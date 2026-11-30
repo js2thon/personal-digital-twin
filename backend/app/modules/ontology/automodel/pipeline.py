@@ -395,8 +395,18 @@ def rebuild(job: dict, ts: TableSet) -> dict:
 
 def approve_and_publish(job: dict, actor: str, tenant: str = "default",
                         version: str | None = None) -> dict:
-    """发布前强制执行统一门禁；不允许仅凭 review 列表为空就发布。"""
-    from . import publish
+    """发布前从租户隔离的持久化存储刷新任务，再强制执行统一门禁。"""
+    from . import jobs, publish
+
+    # GET /jobs may have returned a process-cache entry. A release decision must
+    # use the latest persisted review, mapping, preview and CQ state instead.
+    fresh = jobs.get_fresh(str(job.get("id") or ""), tenant)
+    if fresh is None:
+        raise ValueError("任务不存在或不属于当前租户，不能发布")
+    if fresh is not job:
+        job.clear()
+        job.update(fresh)
+
     gate = release_gate.assert_publishable(
         job, require_cq=bool((job.get("config") or {}).get("require_cq_for_publish")))
     if job.get("status") == "publish_partial_failure" and job.get("schema_version"):
