@@ -6,7 +6,9 @@ def _publishable_job():
         "draft": {"schema": {"entity_types": {"Employee": {}},
                              "relation_types": {}}, "review": []},
         "contract": {"mappings": [{"source": "employees", "target": "Employee"}]},
-        "materialized": {"data_scope": {"rows": 2}, "errors": [], "dangling": []},
+        "materialized": {"data_scope": "discovery_sample",
+                         "stats": {"entities": 2, "facts": 1, "dangling": 0},
+                         "errors": [], "dangling": []},
     }
 
 
