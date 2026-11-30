@@ -132,7 +132,7 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
     standards_policy = standards.get("policy") or {}
     standards_review_pending = (
         bool(standards_warnings)
-        and standards_policy.get("warnings_require_review") is True
+        and standards_policy.get("warnings_require_review", True) is True
         and not job.get("standards_review_acknowledged", False)
     )
     if standards_errors and not errors:
