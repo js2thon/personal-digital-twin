@@ -73,7 +73,10 @@ def _slim(job: dict) -> dict:
         "publish_steps": job.get("publish_steps"),
         "contract": job.get("contract"), "issues": job.get("issues"),
         "stages": job.get("stages"), "metrics": job.get("metrics"),
-        "materialized": {"stats": mat.get("stats"), "errors": (mat.get("errors") or [])[:50],
+        # Persist every deterministic input needed by the release gate. The preview
+        # payload itself stays out of JSONB; only its scope and quality summary are stored.
+        "materialized": {"data_scope": mat.get("data_scope"), "stats": mat.get("stats"),
+                         "errors": (mat.get("errors") or [])[:50],
                          "dangling": (mat.get("dangling") or [])[:50]},
         "written": job.get("written"),
         "config": job.get("config"), "actions_log": (job.get("actions_log") or [])[-500:],
@@ -122,26 +125,48 @@ def save(job: dict, tenant: str = "default", actor: str = "owner",
     return job
 
 
+def _hydrate(row: dict) -> dict:
+    art = row["artifact"] if isinstance(row["artifact"], dict) else json.loads(row["artifact"] or "{}")
+    ref = row["source_ref"] if isinstance(row["source_ref"], dict) else json.loads(row["source_ref"] or "{}")
+    return {"id": row["id"], "source": row["source_id"], "source_kind": row["source_kind"],
+            "source_ref": ref, "status": row["status"], "schema_version": row.get("schema_version"),
+            "published_by": row.get("published_by"), "error": row.get("error"), **art}
+
+
+def get_fresh(job_id: str, tenant: str = "default") -> dict | None:
+    """Bypass the process cache and reload the tenant-owned job from PostgreSQL.
+
+    Publishing uses this path so a stale worker cache cannot authorize a release
+    after a newer review, mapping validation, preview, or CQ result was persisted.
+    The memory-only fallback is retained for isolated/offline tests and local mode.
+    """
+    cache_key = (str(tenant), str(job_id))
+    if not ensure_schema():
+        with _LOCK:
+            return _MEM.get(cache_key)
+    row = _db().fetch_one(
+        "SELECT * FROM ontology.automodel_jobs WHERE id=:i AND tenant_id=:t",
+        {"i": job_id, "t": tenant},
+    )
+    if not row:
+        # A stale cache entry must not resurrect a deleted job or a job owned by
+        # another tenant after the authoritative tenant-scoped lookup misses.
+        with _LOCK:
+            _MEM.pop(cache_key, None)
+        return None
+    job = _hydrate(row)
+    with _LOCK:
+        _MEM[cache_key] = job
+    return job
+
+
 def get(job_id: str, tenant: str = "default") -> dict | None:
     cache_key = (str(tenant), str(job_id))
     with _LOCK:
         cached = _MEM.get(cache_key)
     if cached is not None:
         return cached
-    if not ensure_schema():
-        return None
-    row = _db().fetch_one(
-        "SELECT * FROM ontology.automodel_jobs WHERE id=:i AND tenant_id=:t", {"i": job_id, "t": tenant})
-    if not row:
-        return None
-    art = row["artifact"] if isinstance(row["artifact"], dict) else json.loads(row["artifact"] or "{}")
-    ref = row["source_ref"] if isinstance(row["source_ref"], dict) else json.loads(row["source_ref"] or "{}")
-    job = {"id": row["id"], "source": row["source_id"], "source_kind": row["source_kind"],
-           "source_ref": ref, "status": row["status"], "schema_version": row.get("schema_version"),
-           "published_by": row.get("published_by"), "error": row.get("error"), **art}
-    with _LOCK:
-        _MEM[cache_key] = job
-    return job
+    return get_fresh(job_id, tenant)
 
 
 def listing(tenant: str = "default", limit: int = 50) -> list[dict]:
