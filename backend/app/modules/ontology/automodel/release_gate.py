@@ -55,11 +55,16 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
     if not preview_stats_ok:
         add("PREVIEW_INCOMPLETE", "预览缺少完整的实体、事实或悬空引用统计")
 
-    pending = draft.get("review") or []
-    if not isinstance(pending, list):
+    pending_raw = draft.get("review")
+    if pending_raw is None:
+        pending = []
+    elif not isinstance(pending_raw, list):
+        pending = []
         add("HUMAN_REVIEW_STATE_INVALID", "人工审核状态格式无效")
-    elif pending:
-        add("HUMAN_REVIEW_PENDING", "仍有待人工审核的本体候选", count=len(pending))
+    else:
+        pending = pending_raw
+        if pending:
+            add("HUMAN_REVIEW_PENDING", "仍有待人工审核的本体候选", count=len(pending))
 
     mat_errors = list(materialized.get("errors") or [])
     if mat_errors:
