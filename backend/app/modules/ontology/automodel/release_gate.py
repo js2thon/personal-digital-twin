@@ -72,8 +72,8 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         add("DANGLING_REFERENCES", "预览数据存在悬空关系引用", count=dangling_count)
 
     job_status = job.get("status")
-    if job_status and job_status not in {"ready_to_publish", "needs_review", "publish_partial_failure"}:
-        add("JOB_STATE_NOT_PUBLISHABLE", "当前任务状态不允许发布本体")
+    if job_status and job_status not in {"ready_to_publish", "publish_partial_failure"}:
+        add("JOB_STATE_NOT_PUBLISHABLE", "任务尚未完成审核或仍处于不可发布状态")
 
     cq = job.get("cq_results")
     if require_cq and cq is None:
