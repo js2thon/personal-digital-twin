@@ -56,6 +56,7 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         add("PREVIEW_INCOMPLETE", "预览缺少完整的实体、事实或悬空引用统计")
 
     pending_raw = draft.get("review")
+    review_state_valid = pending_raw is None or isinstance(pending_raw, list)
     if pending_raw is None:
         pending = []
     elif not isinstance(pending_raw, list):
@@ -155,7 +156,7 @@ def evaluate(job: dict, *, require_cq: bool = False) -> dict[str, Any]:
         "checks": {
             "ontology_schema": bool(types),
             "mapping_contract": isinstance(mappings, list) and bool(mappings) and not errors,
-            "human_review": isinstance(pending, list) and not pending and not standards_review_pending,
+            "human_review": review_state_valid and not pending and not standards_review_pending,
             "preview_integrity": preview_scope_ok and preview_stats_ok and not mat_errors and not dangling_count,
             "cq": cq is not None,
         },
