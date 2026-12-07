@@ -32,7 +32,7 @@ def build(tenant_id: str = "default", principal: dict | None = None,
     vis = ["owner", "organization"] if not principal else None
     ents = db.fetch_all(
         "SELECT id::text AS id, entity_type, canonical_name FROM ontology.entities "
-        "WHERE status='active' LIMIT :n", {"n": limit})
+        "WHERE status='active' AND tenant_id = :t LIMIT :n", {"t": tenant_id, "n": limit})
     by_type: dict[str, list[str]] = {}
     for e in ents:
         by_type.setdefault(_norm_type(e["entity_type"], reg_types), []).append(e["id"])
@@ -67,14 +67,16 @@ def build(tenant_id: str = "default", principal: dict | None = None,
     rels = db.fetch_all(
         "SELECT source_entity_id::text AS source, target_entity_id::text AS target, relation_type AS type, "
         "       evidence_claim_id::text AS ev, properties->>'fact_id' AS fact_id "
-        "FROM ontology.relations WHERE status='active' LIMIT :n", {"n": limit})
+        "FROM ontology.relations WHERE status='active' AND tenant_id = :t LIMIT :n",
+        {"t": tenant_id, "n": limit})
     relations = [{"type": r["type"], "source": r["source"], "target": r["target"],
                   "evidence": [x for x in (r.get("ev"), r.get("fact_id")) if x]} for r in rels]
     ev_ids = sorted({e for f in facts for e in f["evidence_refs"]})
     catalog = {e: {"authority": 0.8, "expired": False} for e in ev_ids}
     stamp = db.fetch_one(
         "SELECT (SELECT max(updated_at) FROM knowledge.facts WHERE tenant_id=:t) AS f, "
-        "       (SELECT count(*) FROM ontology.relations WHERE status='active') AS r", {"t": tenant_id}) or {}
+        "       (SELECT count(*) FROM ontology.relations WHERE status='active' AND tenant_id=:t) AS r",
+        {"t": tenant_id}) or {}
     ver = registry.current_version() if registry else ""
     sid = hashlib.sha256(json.dumps([ver, str(stamp.get("f")), stamp.get("r"), len(facts), len(ents)],
                                     default=str).encode()).hexdigest()[:16]
