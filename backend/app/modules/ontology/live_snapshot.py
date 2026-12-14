@@ -4,8 +4,8 @@
   entities{type:[id]} / facts[] / attributes{id:{attr:val,_evidence}} / relations[] /
   documents[] / evidence_catalog{}
 - 只取 active；按 tenant 与 visibility 过滤（principal 为空时只取 owner/organization 可见）；
-- 实体类型按 Registry 的 parent 链与同义词归一到 Registry 类型（OrganizationUnit ⊇ Organization/Department*）；
-- data_snapshot_id = sha256(本体版本 + 事实/关系最大更新时间 + 计数)，同一数据同一 id，可复现。
+- 实体类型按 Registry 的 parent 链与同义词归一到 Registry 类型；
+- data_snapshot_id = sha256(本体版本 + 事实/关系更新时间 + 计数)，同一数据同一 id，可复现。
 """
 from __future__ import annotations
 
@@ -26,6 +26,15 @@ def _norm_type(t: str, registry_types: set[str]) -> str:
     return TYPE_ALIASES.get(t, t)
 
 
+def _filter_facts_for_principal(fact_rows: list[dict], principal: dict) -> list[dict]:
+    """Apply visibility policy; policy failures must never expose unfiltered facts."""
+    try:
+        from app import policy as pol
+        return pol.filter_rows(fact_rows, principal)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("live snapshot principal policy evaluation failed") from exc
+
+
 def build(tenant_id: str = "default", principal: dict | None = None,
           registry=None, limit: int = LIMIT) -> dict:
     reg_types = set(((registry.current() if registry else {}) or {}).get("entity_types") or {})
@@ -44,11 +53,7 @@ def build(tenant_id: str = "default", principal: dict | None = None,
         + ("AND visibility = ANY(:v) " if vis else "") + "LIMIT :n",
         {"t": tenant_id, "v": vis, "n": limit} if vis else {"t": tenant_id, "n": limit})
     if principal:
-        try:
-            from app import policy as pol
-            fact_rows = pol.filter_rows(fact_rows, principal)
-        except Exception:  # noqa: BLE001
-            pass
+        fact_rows = _filter_facts_for_principal(fact_rows, principal)
     facts, attrs = [], {}
     for f in fact_rows:
         ov = f["object_value"] if isinstance(f["object_value"], dict) else json.loads(f["object_value"] or "{}")
