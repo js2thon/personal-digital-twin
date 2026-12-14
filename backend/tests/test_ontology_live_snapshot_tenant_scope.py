@@ -1,4 +1,6 @@
-"""Tenant boundary regression tests for live ontology snapshots."""
+"""Tenant boundary and fail-closed policy regression tests for live snapshots."""
+import pytest
+
 from app.modules.ontology import live_snapshot
 
 
@@ -17,10 +19,7 @@ def test_live_snapshot_scopes_entities_relations_and_facts_to_tenant(monkeypatch
         raise AssertionError(f"Unexpected query: {sql}")
 
     monkeypatch.setattr(live_snapshot.db, "fetch_all", fetch_all)
-    monkeypatch.setattr(
-        live_snapshot.db, "fetch_one",
-        lambda sql, params=None: {"f": None, "r": 1},
-    )
+    monkeypatch.setattr(live_snapshot.db, "fetch_one", lambda sql, params=None: {"f": None, "r": 1})
 
     snapshot = live_snapshot.build(tenant_id="tenant-a")
 
@@ -34,7 +33,6 @@ def test_live_snapshot_scopes_entities_relations_and_facts_to_tenant(monkeypatch
         assert params["t"] == "tenant-a"
 
     stamp_sql = []
-    # The snapshot fingerprint must not include another tenant's relation count.
     def fetch_one(sql, params=None):
         stamp_sql.append((sql, params or {}))
         return {"f": None, "r": 1}
@@ -43,3 +41,22 @@ def test_live_snapshot_scopes_entities_relations_and_facts_to_tenant(monkeypatch
     live_snapshot.build(tenant_id="tenant-a")
     assert "tenant_id=:t" in stamp_sql[0][0]
     assert stamp_sql[0][1] == {"t": "tenant-a"}
+
+
+def test_policy_failure_fails_closed_without_returning_snapshot(monkeypatch):
+    from app import policy
+
+    def denied_by_error(rows, principal):
+        raise ValueError("policy backend unavailable")
+
+    monkeypatch.setattr(policy, "filter_rows", denied_by_error)
+    monkeypatch.setattr(
+        live_snapshot.db, "fetch_all",
+        lambda sql, params=None: ([{"id": "secret", "subject_id": "s", "predicate": "p",
+                                    "object_value": {"value": "secret"}, "status": "active"}]
+                                  if "FROM knowledge.facts" in sql else []),
+    )
+    monkeypatch.setattr(live_snapshot.db, "fetch_one", lambda *args, **kwargs: {"f": None, "r": 0})
+
+    with pytest.raises(RuntimeError, match="principal policy evaluation failed"):
+        live_snapshot.build(tenant_id="tenant-a", principal={"subject_id": "user-a"})
